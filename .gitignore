@@ -1,0 +1,15 @@
+﻿# Simulation artifacts
+sim/
+*.log
+*.vcd
+*.shm/
+*.history
+xcelium.d/
+xrun.log
+*.key
+INCA_libs/
+
+# Editor/OS junk
+.vscode/
+.DS_Store
+*.swp
