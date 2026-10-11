@@ -1,39 +1,34 @@
-// core_top.sv — Full 5-stage pipeline integration
-// Wires IF/ID/EX/MEM/WB, all 4 pipeline registers, and the hazard/forwarding unit.
-// KNOWN GAP: branch_taken is computed in EX but does not yet redirect the PC.
-
 module core_top (
     input logic clk,
     input logic rst
 );
-
-    // ---------------- Hazard control signals ----------------
+    // ---------------- Control signals (declared first - used by several blocks) ----------------
     logic stall;
     logic [1:0] forward_a, forward_b;
+    logic        pc_redirect;
+    logic [31:0] pc_target;
 
     // ---------------- IF stage ----------------
     logic [31:0] if_pc, if_instr;
-
     if_stage u_if (
         .clk(clk), .rst(rst), .stall(stall),
+        .pc_redirect(pc_redirect), .pc_target(pc_target),
         .pc_out(if_pc), .instr_out(if_instr)
     );
 
     // ---------------- IF/ID register ----------------
     logic [31:0] ifid_pc, ifid_instr;
-
     if_id_reg u_ifid (
-        .clk(clk), .rst(rst), .stall(stall), .flush(1'b0), // no branch flush yet
+        .clk(clk), .rst(rst), .stall(stall), .flush(pc_redirect),
         .pc_in(if_pc), .instr_in(if_instr),
         .pc_out(ifid_pc), .instr_out(ifid_instr)
     );
 
-    // Raw rs1/rs2 fields of the IF/ID instruction, for hazard detection only
     logic [4:0] ifid_rs1_addr, ifid_rs2_addr;
     assign ifid_rs1_addr = ifid_instr[19:15];
     assign ifid_rs2_addr = ifid_instr[24:20];
 
-    // ---------------- WB feedback wires (driven by WB stage further down) ----------------
+    // ---------------- WB feedback wires ----------------
     logic [4:0]  wb_rd_addr;
     logic [31:0] wb_data;
     logic        wb_we;
@@ -43,10 +38,8 @@ module core_top (
     logic [2:0]  id_funct3;
     logic [4:0]  id_rs1_addr, id_rs2_addr, id_rd_addr;
     logic [31:0] id_rs1_data, id_rs2_data, id_imm;
-
     id_stage u_id (
-        .clk(clk), .rst(rst),
-        .instr(ifid_instr),
+        .clk(clk), .rst(rst), .instr(ifid_instr),
         .wb_rd(wb_rd_addr), .wb_data(wb_data), .wb_we(wb_we),
         .opcode(id_opcode), .funct3(id_funct3), .funct7(id_funct7),
         .rs1_addr(id_rs1_addr), .rs2_addr(id_rs2_addr), .rd_addr(id_rd_addr),
@@ -58,9 +51,8 @@ module core_top (
     logic [6:0]  idex_opcode, idex_funct7;
     logic [2:0]  idex_funct3;
     logic [4:0]  idex_rs1_addr, idex_rs2_addr, idex_rd_addr;
-
     id_ex_reg u_idex (
-        .clk(clk), .rst(rst), .flush(stall), // load-use stall inserts a bubble here
+        .clk(clk), .rst(rst), .flush(stall || pc_redirect),
         .pc_in(ifid_pc),
         .rs1_data_in(id_rs1_data), .rs2_data_in(id_rs2_data), .imm_in(id_imm),
         .opcode_in(id_opcode), .funct3_in(id_funct3), .funct7_in(id_funct7),
@@ -72,19 +64,17 @@ module core_top (
     );
 
     logic idex_memread;
-    assign idex_memread = (idex_opcode == 7'b0000011); // LOAD
+    assign idex_memread = (idex_opcode == 7'b0000011);
 
     // ---------------- EX/MEM and MEM/WB forward-declared wires ----------------
     logic [31:0] exmem_alu_result_ff, exmem_rs2_data_ff;
     logic [6:0]  exmem_opcode_ff;
     logic [2:0]  exmem_funct3_ff;
     logic [4:0]  exmem_rd_addr_ff;
-
     logic [31:0] memwb_alu_result_ff, memwb_mem_data_ff;
     logic [6:0]  memwb_opcode_ff;
     logic [4:0]  memwb_rd_addr_ff;
 
-    // RegWrite derived from opcode: everything writes rd EXCEPT stores and branches
     logic exmem_regwrite, memwb_regwrite;
     assign exmem_regwrite = !((exmem_opcode_ff == 7'b0100011) || (exmem_opcode_ff == 7'b1100011));
     assign memwb_regwrite = !((memwb_opcode_ff == 7'b0100011) || (memwb_opcode_ff == 7'b1100011));
@@ -99,15 +89,12 @@ module core_top (
     );
 
     // ---------------- Forwarding muxes ----------------
-    // These feed EX with the CORRECT operand values, bypassing the register file
-    // when a hazard is detected.
     logic [31:0] ex_operand1, ex_operand2_reg;
-
     always_comb begin
         case (forward_a)
-            2'b10:   ex_operand1 = exmem_alu_result_ff; // forward from EX/MEM
-            2'b01:   ex_operand1 = wb_data;             // forward from MEM/WB
-            default: ex_operand1 = idex_rs1_data;       // no hazard
+            2'b10:   ex_operand1 = exmem_alu_result_ff;
+            2'b01:   ex_operand1 = wb_data;
+            default: ex_operand1 = idex_rs1_data;
         endcase
     end
     always_comb begin
@@ -120,18 +107,40 @@ module core_top (
 
     // ---------------- EX stage ----------------
     logic [31:0] ex_alu_result;
-    logic        ex_branch_taken; // computed but NOT yet used to redirect PC (known gap)
-
+    logic        ex_branch_taken;
     ex_stage u_ex (
         .opcode(idex_opcode), .funct3(idex_funct3), .funct7(idex_funct7),
         .rs1_data(ex_operand1), .rs2_data(ex_operand2_reg), .imm(idex_imm),
         .alu_result(ex_alu_result), .branch_taken(ex_branch_taken)
     );
 
+    // ---------------- Control flow + special results (NEW) ----------------
+    logic ex_is_branch, ex_is_jal, ex_is_jalr, ex_is_lui, ex_is_auipc;
+    assign ex_is_branch = (idex_opcode == 7'b1100011);
+    assign ex_is_jal    = (idex_opcode == 7'b1101111);
+    assign ex_is_jalr   = (idex_opcode == 7'b1100111);
+    assign ex_is_lui    = (idex_opcode == 7'b0110111);
+    assign ex_is_auipc  = (idex_opcode == 7'b0010111);
+
+    // Redirect the PC when a branch is taken, or on any jump
+    assign pc_redirect = (ex_is_branch && ex_branch_taken) || ex_is_jal || ex_is_jalr;
+
+    // Branch/JAL target = pc + imm.  JALR target = (rs1 + imm) with bit 0 cleared.
+    assign pc_target = ex_is_jalr ? (ex_alu_result & 32'hFFFFFFFE) : (idex_pc + idex_imm);
+
+    // Value that continues down the pipeline as this instruction's "result"
+    logic [31:0] ex_result_final;
+    always_comb begin
+        if (ex_is_jal || ex_is_jalr) ex_result_final = idex_pc + 32'd4;   // link address
+        else if (ex_is_lui)          ex_result_final = idex_imm;
+        else if (ex_is_auipc)        ex_result_final = idex_pc + idex_imm;
+        else                         ex_result_final = ex_alu_result;
+    end
+
     // ---------------- EX/MEM register ----------------
     ex_mem_reg u_exmem (
         .clk(clk), .rst(rst),
-        .alu_result_in(ex_alu_result), .rs2_data_in(ex_operand2_reg),
+        .alu_result_in(ex_result_final), .rs2_data_in(ex_operand2_reg),
         .opcode_in(idex_opcode), .funct3_in(idex_funct3), .rd_addr_in(idex_rd_addr),
         .alu_result_out(exmem_alu_result_ff), .rs2_data_out(exmem_rs2_data_ff),
         .opcode_out(exmem_opcode_ff), .funct3_out(exmem_funct3_ff),
@@ -140,7 +149,6 @@ module core_top (
 
     // ---------------- MEM stage ----------------
     logic [31:0] mem_read_data;
-
     mem_stage u_mem (
         .clk(clk),
         .opcode(exmem_opcode_ff), .funct3(exmem_funct3_ff),
@@ -159,13 +167,9 @@ module core_top (
 
     // ---------------- WB stage ----------------
     wb_stage u_wb (
-        .opcode(memwb_opcode_ff),
-        .alu_result(memwb_alu_result_ff),
-        .mem_read_data(memwb_mem_data_ff),
-        .wb_data(wb_data)
+        .opcode(memwb_opcode_ff), .alu_result(memwb_alu_result_ff),
+        .mem_read_data(memwb_mem_data_ff), .wb_data(wb_data)
     );
-
     assign wb_rd_addr = memwb_rd_addr_ff;
     assign wb_we      = memwb_regwrite;
-
 endmodule
