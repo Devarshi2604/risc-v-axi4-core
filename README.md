@@ -1,6 +1,6 @@
 # AXI4-Lite Integrated RV32IM RISC-V Core
 
-**Student:** Devarshi Dave — 5th Semester, Electronics & VLSI Design
+**Student:** Devarshi Dave , Electronics & VLSI Design
 **Course:** B.Tech. EVD Individual Project (ED301)
 
 ## This Semester's Scope (Sem 5 / IP1)
