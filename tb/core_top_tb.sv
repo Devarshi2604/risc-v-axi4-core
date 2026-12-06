@@ -5,7 +5,7 @@ module core_top_tb;
     initial begin
         rst = 1;
         #12; rst = 0;
-        repeat (28) begin
+        repeat (80) begin
             @(posedge clk); #1;
             if (dut.wb_we && dut.wb_rd_addr != 0)
                 $display("Time=%0t  WB writes x%0d = %0d (0x%08h)", $time, dut.wb_rd_addr, dut.wb_data, dut.wb_data);

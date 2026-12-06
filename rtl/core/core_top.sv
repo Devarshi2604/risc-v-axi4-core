@@ -1,6 +1,13 @@
 module core_top (
-    input logic clk,
-    input logic rst
+    input  logic        clk,
+    input  logic        rst,
+    // ---- debug outputs for the FPGA demo (not needed in simulation) ----
+    input  logic [4:0]  dbg_reg_addr,   // which register to show
+    output logic [31:0] dbg_reg_data,   // its value
+    output logic [31:0] dbg_pc,         // PC of the instruction being fetched
+    output logic        dbg_stall,      // load-use stall this cycle
+    output logic        dbg_forward,    // a forwarding path is in use this cycle
+    output logic        dbg_flush       // branch/jump taken: pipeline flushed
 );
     // ---------------- Control signals (declared first - used by several blocks) ----------------
     logic stall;
@@ -43,7 +50,8 @@ module core_top (
         .wb_rd(wb_rd_addr), .wb_data(wb_data), .wb_we(wb_we),
         .opcode(id_opcode), .funct3(id_funct3), .funct7(id_funct7),
         .rs1_addr(id_rs1_addr), .rs2_addr(id_rs2_addr), .rd_addr(id_rd_addr),
-        .rs1_data(id_rs1_data), .rs2_data(id_rs2_data), .imm(id_imm)
+        .rs1_data(id_rs1_data), .rs2_data(id_rs2_data), .imm(id_imm),
+        .dbg_addr(dbg_reg_addr), .dbg_data(dbg_reg_data)
     );
 
     // ---------------- ID/EX register ----------------
@@ -82,6 +90,7 @@ module core_top (
     // ---------------- Hazard unit ----------------
     hazard_unit u_hazard (
         .id_ex_rs1(idex_rs1_addr), .id_ex_rs2(idex_rs2_addr), .id_ex_memread(idex_memread),
+        .id_ex_rd(idex_rd_addr),
         .ex_mem_rd(exmem_rd_addr_ff), .ex_mem_regwrite(exmem_regwrite),
         .mem_wb_rd(memwb_rd_addr_ff), .mem_wb_regwrite(memwb_regwrite),
         .if_id_rs1(ifid_rs1_addr), .if_id_rs2(ifid_rs2_addr),
@@ -172,4 +181,10 @@ module core_top (
     );
     assign wb_rd_addr = memwb_rd_addr_ff;
     assign wb_we      = memwb_regwrite;
+
+    // ---------------- Debug outputs ----------------
+    assign dbg_pc      = if_pc;
+    assign dbg_stall   = stall;
+    assign dbg_forward = (forward_a != 2'b00) || (forward_b != 2'b00);
+    assign dbg_flush   = pc_redirect;
 endmodule

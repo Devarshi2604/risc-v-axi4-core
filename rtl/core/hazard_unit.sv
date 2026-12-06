@@ -4,6 +4,7 @@ module hazard_unit (
     input  logic [4:0] id_ex_rs1,
     input  logic [4:0] id_ex_rs2,
     input  logic       id_ex_memread,   // 1 if ID/EX instruction is a LOAD
+    input  logic [4:0] id_ex_rd,        // destination register of the instruction in EX
 
     // EX/MEM stage register info (the instruction currently in MEM)
     input  logic [4:0] ex_mem_rd,
@@ -47,7 +48,10 @@ module hazard_unit (
     // in ID needs the value that load is about to bring back (not ready yet - no
     // forwarding path exists for this case since MEM hasn't happened yet).
     always_comb begin
-        if (id_ex_memread && ((id_ex_rs1 == if_id_rs1) || (id_ex_rs1 == if_id_rs2)))
+        // FIX: compare the load's DESTINATION register (rd) with the sources of the
+        // instruction in ID. (Was comparing the load's rs1, i.e. its base address.)
+        if (id_ex_memread && (id_ex_rd != 5'd0) &&
+            ((id_ex_rd == if_id_rs1) || (id_ex_rd == if_id_rs2)))
             stall = 1'b1;
         else
             stall = 1'b0;

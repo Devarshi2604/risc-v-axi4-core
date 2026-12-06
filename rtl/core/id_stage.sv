@@ -18,7 +18,10 @@ module id_stage (
     output logic [4:0]  rd_addr,
     output logic [31:0] rs1_data,
     output logic [31:0] rs2_data,
-    output logic [31:0] imm
+    output logic [31:0] imm,
+
+    input  logic [4:0]  dbg_addr,     // debug: register to read for the FPGA display
+    output logic [31:0] dbg_data
 );
 
     // ---- Register File ----
@@ -27,8 +30,16 @@ module id_stage (
 
     // Reads are combinational (happen instantly, no clock needed) — this is normal
     // for register files, since ID needs the values in the SAME cycle it decodes.
-    assign rs1_data = (rs1_addr == 5'd0) ? 32'd0 : regfile[rs1_addr];
-    assign rs2_data = (rs2_addr == 5'd0) ? 32'd0 : regfile[rs2_addr];
+    // FIX: write-through bypass. If WB is writing the register ID is reading in this
+    // same cycle, pass the new value straight through (otherwise ID latches the stale
+    // value - the "distance-3" hazard that forwarding alone does not cover).
+    assign rs1_data = (rs1_addr == 5'd0) ? 32'd0 :
+                      (wb_we && wb_rd == rs1_addr) ? wb_data : regfile[rs1_addr];
+    assign rs2_data = (rs2_addr == 5'd0) ? 32'd0 :
+                      (wb_we && wb_rd == rs2_addr) ? wb_data : regfile[rs2_addr];
+
+    // Debug read port (board demo: shows any register on the 7-segment display)
+    assign dbg_data = (dbg_addr == 5'd0) ? 32'd0 : regfile[dbg_addr];
 
     // Writes happen on the clock edge (this will be driven by WB stage later).
     always_ff @(posedge clk) begin

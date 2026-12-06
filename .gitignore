@@ -13,3 +13,7 @@ INCA_libs/
 .vscode/
 .DS_Store
 *.swp
+
+# compiled Icarus simulations
+*_sim
+core_sim

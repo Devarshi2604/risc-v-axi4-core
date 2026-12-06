@@ -32,8 +32,25 @@ module ex_stage (
     logic is_muldiv;           // true when funct7 = 0000001 (M-extension)
 
     assign is_op_or_opimm = (opcode == 7'b0110011) || (opcode == 7'b0010011);
-    assign is_alt         = (funct7 == 7'b0100000);
-    assign is_muldiv      = (funct7 == 7'b0000001);
+    // FIX: funct7 only exists for R-type. For I-type (ADDI etc.) those bits are part of
+    // the immediate, so "ADDI x1,x0,32" was being executed as MUL and "ADDI ...,1025" as SUB.
+    // The only I-type that uses funct7 is SRAI (funct3 = 101).
+    assign is_alt         = (funct7 == 7'b0100000) &&
+                            ((opcode == 7'b0110011) || (funct3 == 3'b101));
+    assign is_muldiv      = (funct7 == 7'b0000001) && (opcode == 7'b0110011);
+
+    // FIX: signed division in separate signed variables. Inside "cond ? 32'hFFFFFFFF : a/b"
+    // Verilog treats the whole expression as unsigned, so DIV/REM gave unsigned results.
+    logic signed [31:0] s_a, s_b, s_quot, s_rem;
+    logic signed [63:0] p_ss, p_su;
+    logic        [63:0] p_uu;
+    assign s_a    = rs1_data;
+    assign s_b    = rs2_data;
+    assign s_quot = s_a / s_b;
+    assign s_rem  = s_a % s_b;
+    assign p_ss   = $signed({{32{rs1_data[31]}}, rs1_data}) * $signed({{32{rs2_data[31]}}, rs2_data});
+    assign p_su   = $signed({{32{rs1_data[31]}}, rs1_data}) * $signed({32'b0, rs2_data});
+    assign p_uu   = {32'b0, rs1_data} * {32'b0, rs2_data};
 
     always_comb begin
         alu_result = 32'd0; // safe default
@@ -41,12 +58,17 @@ module ex_stage (
         if (is_muldiv) begin
             // M-extension: only valid when opcode is R-type (0110011)
             case (funct3)
-                3'b000: alu_result = rs1_data * operand_b;                                   // MUL (lower 32 bits)
-                3'b100: alu_result = (operand_b == 0) ? 32'hFFFFFFFF : $signed(rs1_data) / $signed(operand_b); // DIV
-                3'b101: alu_result = (operand_b == 0) ? 32'hFFFFFFFF : rs1_data / operand_b;  // DIVU
-                3'b110: alu_result = (operand_b == 0) ? rs1_data : ($signed(rs1_data) % $signed(operand_b)); // REM
-                3'b111: alu_result = (operand_b == 0) ? rs1_data : (rs1_data % operand_b);    // REMU
-                default: alu_result = 32'd0; // MULH/MULHSU/MULHU intentionally deferred - rarely used, add later if needed
+                3'b000: alu_result = rs1_data * rs2_data;                                    // MUL (lower 32 bits)
+                3'b001: alu_result = p_ss[63:32];                                            // MULH
+                3'b010: alu_result = p_su[63:32];                                            // MULHSU
+                3'b011: alu_result = p_uu[63:32];                                            // MULHU
+                3'b100: alu_result = (rs2_data == 0) ? 32'hFFFFFFFF :                        // DIV
+                                     (rs1_data == 32'h80000000 && rs2_data == 32'hFFFFFFFF) ? rs1_data : s_quot;
+                3'b101: alu_result = (rs2_data == 0) ? 32'hFFFFFFFF : rs1_data / rs2_data;   // DIVU
+                3'b110: alu_result = (rs2_data == 0) ? rs1_data :                            // REM
+                                     (rs1_data == 32'h80000000 && rs2_data == 32'hFFFFFFFF) ? 32'd0 : s_rem;
+                3'b111: alu_result = (rs2_data == 0) ? rs1_data : rs1_data % rs2_data;       // REMU
+                default: alu_result = 32'd0;
             endcase
         end
         else if (is_op_or_opimm) begin
